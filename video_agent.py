@@ -1,102 +1,208 @@
 
+import os
 import json
+import time
+import hashlib
+import urllib.parse
+import urllib.request
 import subprocess
-import textwrap
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-WIDTH, HEIGHT = 1920, 1080
-OUTPUT = Path("output")
-AUDIO_DIR = OUTPUT / "audio"
-VIDEO_DIR = OUTPUT / "videos"
+API_KEY = os.environ["PIXABAY_API_KEY"]
 
-FONT_PATH = "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"
+OUT = Path("output")
+CACHE = OUT / "pixabay_cache"
+VIDEOS = OUT / "videos"
+TEMP = OUT / "video_temp"
+
+for folder in (CACHE, VIDEOS, TEMP):
+    folder.mkdir(parents=True, exist_ok=True)
+
+W, H = 1920, 1080
+FONT = "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"
+
+MARIANA = [
+    "underwater ocean",
+    "deep sea ocean trench",
+    "deep sea creatures",
+    "underwater submarine",
+    "deep ocean darkness"
+]
+
+SPACE = [
+    "outer space stars",
+    "nebula space telescope",
+    "galaxy stars",
+    "universe planets",
+    "space nebula"
+]
 
 
-def run(command):
-    subprocess.run(command, check=True)
+def run(cmd):
+    subprocess.run(cmd, check=True)
 
 
-def get_audio_duration(path):
-    result = subprocess.check_output([
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        str(path)
-    ])
-    return float(result.decode().strip())
+def pixabay_search(query):
+    key = hashlib.md5(query.encode()).hexdigest()
+    cache_file = CACHE / f"{key}.json"
+
+    # Respect Pixabay's 24-hour search cache requirement.
+    if cache_file.exists():
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        if time.time() - cached["time"] < 86400:
+            return cached["hits"]
+
+    params = urllib.parse.urlencode({
+        "key": API_KEY,
+        "q": query,
+        "lang": "en",
+        "safesearch": "true",
+        "order": "popular",
+        "per_page": 5
+    })
+
+    url = "https://pixabay.com/api/videos/?" + params
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "AlamAlajaibVideoAgent/1.0"}
+    )
+
+    with urllib.request.urlopen(request, timeout=40) as response:
+        data = json.loads(response.read().decode("utf-8"))
+
+    hits = data.get("hits", [])
+
+    cache_file.write_text(json.dumps({
+        "time": time.time(),
+        "hits": hits
+    }), encoding="utf-8")
+
+    return hits
 
 
-def make_background(text, title, number, filename):
-    image = Image.new("RGB", (WIDTH, HEIGHT))
-    pixels = image.load()
+def choose_query(title, index):
+    title = title.lower()
 
-    for y in range(HEIGHT):
-        for x in range(WIDTH):
-            shade = int(12 + 25 * (1 - y / HEIGHT))
-            pixels[x, y] = (5, shade, shade + 35)
+    if "ماريانا" in title or "الخندق" in title:
+        return MARIANA[min(index, len(MARIANA) - 1)]
 
+    if "الكون" in title or "النجوم" in title or "تلسكوب" in title:
+        return SPACE[min(index, len(SPACE) - 1)]
+
+    if "الحيوان" in title or "الحيوانات" in title:
+        return "wildlife animals nature documentary"
+
+    return "nature documentary cinematic landscape"
+
+
+def download_clip(query, index):
+    hits = pixabay_search(query)
+
+    if not hits:
+        raise RuntimeError(
+            f"No Pixabay video found for: {query}"
+        )
+
+    hit = hits[0]
+    video_info = hit["videos"]
+
+    selected = video_info.get("medium") or video_info.get("small")
+    url = selected.get("url") if selected else None
+
+    if not url:
+        raise RuntimeError(f"No downloadable video for {query}")
+
+    filename = CACHE / f"clip_{hit['id']}.mp4"
+
+    if not filename.exists():
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0"}
+        )
+        with urllib.request.urlopen(request, timeout=90) as response:
+            filename.write_bytes(response.read())
+
+    return filename, hit
+
+
+def make_overlay(text, title, number, filename):
+    image = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
 
-    try:
-        font = ImageFont.truetype(FONT_PATH, 85)
-        small_font = ImageFont.truetype(FONT_PATH, 42)
-    except OSError:
-        font = ImageFont.load_default()
-        small_font = font
+    font = ImageFont.truetype(FONT, 65)
+    small = ImageFont.truetype(FONT, 38)
 
+    # Dark transparent subtitle panel.
     draw.rounded_rectangle(
-        (100, 100, WIDTH - 100, HEIGHT - 100),
-        radius=45,
-        outline=(45, 130, 165),
-        width=4
+        (120, 770, 1800, 1000),
+        radius=35,
+        fill=(0, 0, 0, 175),
+        outline=(255, 255, 255, 80),
+        width=2
     )
 
     draw.text(
-        (WIDTH // 2, 260),
-        title,
-        font=small_font,
-        fill=(150, 205, 220),
+        (W // 2, 850),
+        text[:90],
+        font=font,
+        fill="white",
+        anchor="mm",
+        direction="rtl",
+        stroke_width=2,
+        stroke_fill=(0, 0, 0, 200)
+    )
+
+    draw.text(
+        (W // 2, 140),
+        title[:65],
+        font=small,
+        fill=(255, 255, 255, 230),
         anchor="mm",
         direction="rtl"
-    )
-
-    lines = textwrap.wrap(text, width=24) or [""]
-
-    # Keep the main text to a maximum of three lines.
-    lines = lines[:3]
-    y = HEIGHT // 2
-
-    for line in lines:
-        draw.text(
-            (WIDTH // 2, y),
-            line,
-            font=font,
-            fill=(255, 255, 255),
-            anchor="mm",
-            direction="rtl"
-        )
-        y += 115
-
-    draw.text(
-        (WIDTH // 2, 900),
-        f"ALAM AL AJAIB  |  {number:02d}",
-        font=small_font,
-        fill=(90, 180, 205),
-        anchor="mm"
     )
 
     image.save(filename)
 
 
-def create_video(script, audio_path, output_path, index):
+def duration_of(audio):
+    result = subprocess.check_output([
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(audio)
+    ])
+    return float(result.decode().strip())
+
+
+def create_segment(clip, overlay, duration, output):
+    run([
+        "ffmpeg", "-y",
+        "-stream_loop", "-1",
+        "-i", str(clip),
+        "-loop", "1",
+        "-i", str(overlay),
+        "-t", str(duration),
+        "-filter_complex",
+        "[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
+        "crop=1920:1080,setsar=1[bg];"
+        "[bg][1:v]overlay=0:0,format=yuv420p[v]",
+        "-map", "[v]",
+        "-an",
+        "-r", "30",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23",
+        str(output)
+    ])
+
+
+def create_video(script, audio, index):
     scenes = script.get("scenes", [])
 
     if not scenes:
-        raise ValueError("No scenes found")
+        raise ValueError("No scenes in script")
 
-    audio_duration = get_audio_duration(audio_path)
+    total_audio = duration_of(audio)
 
     weights = [
         max(1, len(scene.get("voiceover", "")))
@@ -104,40 +210,57 @@ def create_video(script, audio_path, output_path, index):
     ]
     total_weight = sum(weights)
 
-    frames_dir = VIDEO_DIR / f"frames_{index}"
-    frames_dir.mkdir(parents=True, exist_ok=True)
-
-    concat_file = frames_dir / "frames.txt"
-    lines = []
+    segment_files = []
+    credits = []
 
     for i, scene in enumerate(scenes):
-        frame = frames_dir / f"scene_{i:03d}.png"
+        query = choose_query(script["title"], i)
 
-        make_background(
+        print(f"Searching Pixabay: {query}")
+        clip, hit = download_clip(query, i)
+
+        credits.append({
+            "scene": i + 1,
+            "query": query,
+            "creator": hit.get("user", ""),
+            "source": hit.get("pageURL", "")
+        })
+
+        overlay = TEMP / f"overlay_{index}_{i}.png"
+        segment = TEMP / f"segment_{index}_{i}.mp4"
+
+        make_overlay(
             scene.get("screen_text", ""),
-            script.get("title", "عالم العجائب"),
+            script["title"],
             i + 1,
-            frame
+            overlay
         )
 
-        duration = audio_duration * weights[i] / total_weight
+        duration = total_audio * weights[i] / total_weight
 
-        lines.append(f"file '{frame.resolve()}'")
-        lines.append(f"duration {duration:.4f}")
+        print(f"Rendering scene {i + 1}/{len(scenes)}")
+        create_segment(clip, overlay, duration, segment)
 
-    # Repeat final frame for FFmpeg concat demuxer.
-    lines.append(f"file '{frame.resolve()}'")
+        segment_files.append(segment)
 
-    concat_file.write_text("\n".join(lines), encoding="utf-8")
+    concat_file = TEMP / f"concat_{index}.txt"
+
+    concat_file.write_text(
+        "\n".join(
+            f"file '{p.resolve()}'" for p in segment_files
+        ),
+        encoding="utf-8"
+    )
+
+    final_video = VIDEOS / f"video_{index}.mp4"
 
     run([
         "ffmpeg", "-y",
         "-f", "concat", "-safe", "0",
         "-i", str(concat_file),
-        "-i", str(audio_path),
+        "-i", str(audio),
         "-map", "0:v:0",
         "-map", "1:a:0",
-        "-vf", "scale=1920:1080,format=yuv420p",
         "-c:v", "libx264",
         "-preset", "veryfast",
         "-crf", "23",
@@ -145,33 +268,37 @@ def create_video(script, audio_path, output_path, index):
         "-b:a", "192k",
         "-shortest",
         "-movflags", "+faststart",
-        str(output_path)
+        str(final_video)
     ])
+
+    credit_file = VIDEOS / f"credits_{index}.json"
+    credit_file.write_text(
+        json.dumps(credits, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    print("Created:", final_video)
 
 
 def main():
-    OUTPUT.mkdir(exist_ok=True)
-    VIDEO_DIR.mkdir(exist_ok=True)
+    scripts = sorted(OUT.glob("scripts_*.json"))
 
-    files = sorted(OUTPUT.glob("scripts_*.json"))
-
-    if not files:
+    if not scripts:
         raise FileNotFoundError("No scripts found")
 
-    data = json.loads(files[-1].read_text(encoding="utf-8"))
+    data = json.loads(
+        scripts[-1].read_text(encoding="utf-8")
+    )
 
     for index, script in enumerate(data["scripts"], start=1):
-        audio = AUDIO_DIR / f"video_{index}.mp3"
-        video = VIDEO_DIR / f"video_{index}.mp4"
+        audio = OUT / "audio" / f"video_{index}.mp3"
 
         if not audio.exists():
-            raise FileNotFoundError(f"Audio missing: {audio}")
+            raise FileNotFoundError(f"Missing audio: {audio}")
 
-        print("Creating video:", script["title"])
-        create_video(script, audio, video, index)
-        print("Video created:", video)
+        create_video(script, audio, index)
 
-    print("Video Agent completed successfully!")
+    print("Real footage Video Agent completed!")
 
 
 if __name__ == "__main__":
