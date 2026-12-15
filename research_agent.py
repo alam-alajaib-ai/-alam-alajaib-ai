@@ -50,7 +50,7 @@ def research_topics():
 """
 
     response = client.interactions.create(
-        model="gemini-3.8-flash",
+        model="gemini-3.5-flash-lite",
         input=prompt,
         store=False
     )
