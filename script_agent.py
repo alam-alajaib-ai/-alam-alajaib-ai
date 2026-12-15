@@ -1,4 +1,5 @@
-
+import time
+from google.genai.errors import ServerError
 import os
 import json
 from pathlib import Path
@@ -57,19 +58,40 @@ def write_script(video):
 }}
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.7
-        )
-    )
+ 
+    response = None
 
-    if not response.text:
+    for attempt in range(5):
+        try:
+            print(f"Gemini attempt {attempt + 1}/5")
+
+            response = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.7
+                )
+            )
+
+            break
+
+        except ServerError as error:
+            if getattr(error, "code", None) != 503:
+                raise
+
+            if attempt == 4:
+                raise
+
+            wait = 10 * (2 ** attempt)
+            print(f"Gemini busy. Waiting {wait} seconds...")
+            time.sleep(wait)
+
+    if not response or not response.text:
         raise ValueError("Empty Gemini response")
 
     return json.loads(response.text)
+
 
 
 def main():
