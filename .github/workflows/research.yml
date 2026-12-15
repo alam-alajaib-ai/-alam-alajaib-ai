@@ -28,6 +28,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python research_agent.py
 
+      - name: Run Script Agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python script_agent.py
+
       - name: Save research results
         uses: actions/upload-artifact@v4
         with:
