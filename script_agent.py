@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 from datetime import datetime
-from google import genai
+from google import genai, types
 
 client = genai.Client(
     api_key=os.environ["GEMINI_API_KEY"]
@@ -58,12 +58,28 @@ def write_script(video):
 }}
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt
+    
+response = client.models.generate_content(
+    model="gemini-3.5-flash-lite",
+    contents=prompt,
+    config=types.GenerateContentConfig(
+        response_mime_type="application/json",
+        temperature=0.7
     )
+)
 
-    return clean_json(response.text)
+if not response.text:
+    raise ValueError("Gemini returned an empty response")
+
+try:
+    return json.loads(response.text)
+except json.JSONDecodeError as e:
+    print("Invalid JSON returned by Gemini:")
+    print(response.text)
+    raise ValueError(
+        f"Invalid JSON at line {e.lineno}, column {e.colno}"
+    ) from e
+
 
 def main():
     output = Path("output")
