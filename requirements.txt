@@ -1,4 +1,4 @@
 
-google-genai
+groq
 edge-tts
 Pillow
