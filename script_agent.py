@@ -1,21 +1,19 @@
-import time
-from google.genai.errors import ServerError
+
 import os
 import json
+import time
 from pathlib import Path
 from datetime import datetime
-from google import genai
-from google.genai import types
+from groq import Groq
 
-client = genai.Client(
-    api_key=os.environ["GEMINI_API_KEY"],
-    http_options=types.HttpOptions(
-        timeout=120000,
-        retry_options=types.HttpRetryOptions(
-            attempts=2
-        )
-    )
-)
+api_key = os.environ.get("GROQ_API_KEY")
+
+if not api_key:
+    raise ValueError("GROQ_API_KEY is missing")
+
+client = Groq(api_key=api_key)
+
+MODEL = "openai/gpt-oss-20b"
 
 
 def write_script(video):
@@ -58,40 +56,42 @@ def write_script(video):
 }}
 """
 
- 
-    response = None
-
     for attempt in range(5):
         try:
-            print(f"Gemini attempt {attempt + 1}/5")
+            print(f"Groq attempt {attempt + 1}/5")
 
-            response = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.7
-                )
+            response = client.chat.completions.create(
+                model=MODEL,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "أنت كاتب سيناريو وثائقي. أرجع JSON صالحاً فقط دون أي نص خارجه."
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ],
+                response_format={"type": "json_object"},
+                temperature=0.7,
+                max_completion_tokens=10000
             )
 
-            break
+            content = response.choices[0].message.content
 
-        except ServerError as error:
-            if getattr(error, "code", None) != 503:
-                raise
+            if not content:
+                raise ValueError("Empty Groq response")
 
+            return json.loads(content)
+
+        except Exception as error:
             if attempt == 4:
                 raise
 
-            wait = 10 * (2 ** attempt)
-            print(f"Gemini busy. Waiting {wait} seconds...")
+            wait = 10 * (attempt + 1)
+            print(f"Groq error: {error}")
+            print(f"Retrying in {wait} seconds...")
             time.sleep(wait)
-
-    if not response or not response.text:
-        raise ValueError("Empty Gemini response")
-
-    return json.loads(response.text)
-
 
 
 def main():
